@@ -1,0 +1,61 @@
+"""Offline tests for the local OBS Browser Source HTTP + SSE overlay server."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+
+import httpx
+
+from captioner.browser_overlay import BrowserOverlayServer
+
+
+def test_browser_overlay_serves_html_state_and_live_sse() -> None:
+    server = BrowserOverlayServer(host="127.0.0.1", port=0)
+    server.start()
+    try:
+        base = server.base_url
+        with httpx.Client(timeout=3.0) as client:
+            r_both = client.get(f"{base}/")
+            assert r_both.status_code == 200
+            assert "Vazirmatn" in r_both.text
+            assert 'id="en-box"' in r_both.text
+            assert 'id="fa-box"' in r_both.text
+
+            r_fa = client.get(f"{base}/fa")
+            assert r_fa.status_code == 200
+            assert 'dir="rtl"' in r_fa.text
+            assert 'id="en-box"' not in r_fa.text
+
+            r_state = client.get(f"{base}/state")
+            assert r_state.status_code == 200
+            assert r_state.json()["english"] == ""
+
+        # Verify SSE pushes live updates immediately.
+        received: list[dict] = []
+        stream_ready = threading.Event()
+
+        def read_sse() -> None:
+            with httpx.Client(timeout=5.0) as client:
+                with client.stream("GET", f"{base}/events") as resp:
+                    stream_ready.set()
+                    for line in resp.iter_lines():
+                        if line.startswith("data: "):
+                            received.append(json.loads(line[6:]))
+                            if len(received) >= 2:
+                                break
+
+        t = threading.Thread(target=read_sse, daemon=True)
+        t.start()
+        assert stream_ready.wait(timeout=2.0)
+        time.sleep(0.05)
+        server.publish("Hello webinar.", "سلام به وبینار.", translate_enabled=True)
+        t.join(timeout=2.0)
+
+        assert len(received) >= 2
+        assert received[-1]["english"] == "Hello webinar."
+        assert received[-1]["persian"] == "سلام به وبینار."
+        assert received[-1]["translate_enabled"] is True
+    finally:
+        server.stop()

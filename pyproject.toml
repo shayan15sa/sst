@@ -1,0 +1,34 @@
+[project]
+name = "captioner"
+version = "0.1.0"
+description = "Live English hard-subtitle CLI capturing audio, streaming to Deepgram Nova-3, and updating OBS Text sources over OBS WebSocket v5."
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "arabic-reshaper==3.1.0",
+    "deepgram-sdk==7.21.0",
+    "httpx==0.29.0",
+    "obsws-python==1.8.1",
+    "python-bidi==0.6.12",
+    "sounddevice==0.5.6",
+]
+
+[project.scripts]
+captioner = "captioner.cli:main"
+captioner-gui = "captioner.gui:main"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/captioner"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

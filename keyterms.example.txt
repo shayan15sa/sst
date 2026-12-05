@@ -1,0 +1,4 @@
+Deepgram
+OBS Studio
+WebSocket
+Nova-3

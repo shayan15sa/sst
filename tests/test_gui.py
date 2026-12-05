@@ -1,0 +1,315 @@
+"""Offline tests for Tkinter GUI helpers, log redaction, LiveSessionController, and Tk widgets."""
+
+from __future__ import annotations
+
+import logging
+import os
+import queue
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from deepgram.core.events import EventType
+from deepgram.listen.v1.types import (
+    ListenV1Results,
+    ListenV1ResultsChannel,
+    ListenV1ResultsChannelAlternativesItem,
+    ListenV1ResultsMetadata,
+    ListenV1ResultsMetadataModelInfo,
+)
+
+from captioner.audio import AudioDeviceInfo
+from captioner.config import CaptionerConfig, ConfigError, SecretRedactingFilter
+from captioner.gui import (
+    CaptionerApp,
+    GuiLogHandler,
+    build_config_from_fields,
+    credential_status_summary,
+    format_device_choice,
+    parse_device_choice,
+    pick_font_family,
+)
+from captioner.obs_client import OBSSourceInfo, validate_text_input_settings
+from captioner.runner import LiveSessionController
+
+
+class FakeStream:
+    def __init__(self, **kwargs) -> None:
+        self.kwargs = kwargs
+        self.started = False
+        self.stopped = False
+        self.closed = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeSoundDevice:
+    def __init__(self) -> None:
+        self.streams: list[FakeStream] = []
+
+    def query_devices(self):
+        return [
+            {"index": 0, "name": "HDMI Out", "max_input_channels": 0, "default_samplerate": 48000.0, "hostapi": 0},
+            {"index": 1, "name": "Webinar Mix", "max_input_channels": 2, "default_samplerate": 48000.0, "hostapi": 0},
+        ]
+
+    def query_hostapis(self):
+        return [{"name": "ALSA"}]
+
+    def check_input_settings(self, *, device, channels, dtype, samplerate):
+        del device, channels, dtype
+        if samplerate != 48000:
+            raise ValueError("Unsupported")
+
+    def RawInputStream(self, **kwargs) -> FakeStream:
+        stream = FakeStream(**kwargs)
+        self.streams.append(stream)
+        return stream
+
+
+class FakeOBSTransport:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+
+    def connect(self) -> None:
+        pass
+
+    def validate_source(self, source_name: str) -> OBSSourceInfo:
+        return validate_text_input_settings(source_name, "text_ft2_source_v2", {"read_from_file": False})
+
+    def set_text(self, source_name: str, text: str) -> None:
+        self.sent.append((source_name, text))
+
+    def close(self) -> None:
+        pass
+
+
+def _dg_final(text: str, start: float = 0.0) -> ListenV1Results:
+    return ListenV1Results(
+        channel_index=[0, 1],
+        duration=0.6,
+        start=start,
+        is_final=True,
+        speech_final=True,
+        channel=ListenV1ResultsChannel(
+            alternatives=[ListenV1ResultsChannelAlternativesItem(transcript=text, confidence=0.99, words=[])]
+        ),
+        metadata=ListenV1ResultsMetadata(
+            request_id="r1",
+            model_uuid="m1",
+            model_info=ListenV1ResultsMetadataModelInfo(name="nova-3", version="2025", arch="nova-3"),
+        ),
+    )
+
+
+def test_gui_device_and_config_helpers(monkeypatch, tmp_path: Path) -> None:
+    assert pick_font_family({"Arial", "Vazirmatn"}, ("Vazirmatn", "Noto Sans Arabic")) == "Vazirmatn"
+    assert pick_font_family({"Noto Sans Arabic", "DejaVu Sans"}, ("Vazirmatn", "Noto Sans Arabic")) == "Noto Sans Arabic"
+    assert pick_font_family({"Arial"}, ("Vazirmatn",), fallback="DejaVu Sans") == "DejaVu Sans"
+
+    dev = AudioDeviceInfo(index=3, name="Webinar Loopback", max_input_channels=2, default_samplerate=48000.0)
+    label = format_device_choice(dev)
+    assert label == "[3] Webinar Loopback (2ch, 48000 Hz)"
+    assert parse_device_choice(label) == "3"
+    assert parse_device_choice("Webinar Loopback") == "Webinar Loopback"
+
+    app_dev = AudioDeviceInfo(
+        index=-1,
+        name="App Only: Google Chrome / Meet",
+        max_input_channels=1,
+        default_samplerate=16000.0,
+        source_spec="app:chrome",
+    )
+    app_label = format_device_choice(app_dev)
+    assert app_label == "[app:chrome] App Only: Google Chrome / Meet"
+    assert parse_device_choice(app_label) == "app:chrome"
+
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg_secret")
+    monkeypatch.delenv("OBS_WEBSOCKET_PASSWORD", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or_secret")
+    summary = credential_status_summary()
+    assert summary == {"deepgram": True, "obs": False, "openrouter": True}
+
+    terms = tmp_path / "terms.txt"
+    terms.write_text("Deepgram\nOBS Studio\n", encoding="utf-8")
+    cfg = build_config_from_fields(
+        device_choice=label,
+        obs_host="127.0.0.1",
+        obs_port_raw="4455",
+        obs_source="Live Captions",
+        line_width_raw="40",
+        hold_seconds_raw="3.5",
+        keyterms_path=str(terms),
+        final_only=True,
+        translate=True,
+        translate_model="google/gemini-2.5-flash",
+        translate_mode="separate",
+        translate_obs_source="Live Captions FA",
+        translate_line_width_raw="38",
+    )
+    assert cfg.device == "3"
+    assert cfg.keyterms == ("Deepgram", "OBS Studio")
+    assert cfg.translate is True
+    assert cfg.translate_model == "google/gemini-2.5-flash"
+    assert cfg.translate_line_width == 38
+
+    with pytest.raises(ConfigError, match="OBS Port"):
+        build_config_from_fields(
+            device_choice=label,
+            obs_host="127.0.0.1",
+            obs_port_raw="abc",
+            obs_source="Live Captions",
+            line_width_raw="42",
+            hold_seconds_raw="3.0",
+            keyterms_path="",
+            final_only=False,
+            translate=False,
+            translate_model="google/gemini-2.5-flash-lite",
+            translate_mode="auto",
+            translate_obs_source="Live Captions FA",
+            translate_line_width_raw="42",
+        )
+
+
+def test_gui_log_handler_redacts_secrets() -> None:
+    q: queue.SimpleQueue[str] = queue.SimpleQueue()
+    redactor = SecretRedactingFilter(["dg_secret_xyz", "obs_pw_xyz", "sk-or-secret-xyz"])
+    handler = GuiLogHandler(q, redactor)
+    test_logger = logging.getLogger("captioner.test_gui_redact")
+    test_logger.setLevel(logging.INFO)
+    test_logger.addHandler(handler)
+    try:
+        test_logger.info("Using dg_secret_xyz and password='obs_pw_xyz' and Bearer sk-or-secret-xyz")
+    finally:
+        test_logger.removeHandler(handler)
+
+    rendered = q.get_nowait()
+    assert "dg_secret_xyz" not in rendered
+    assert "obs_pw_xyz" not in rendered
+    assert "sk-or-secret-xyz" not in rendered
+    assert "[REDACTED]" in rendered
+
+
+def test_live_session_controller_with_dual_translation(monkeypatch) -> None:
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg_test")
+    monkeypatch.setenv("OBS_WEBSOCKET_PASSWORD", "obs_test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or_test")
+
+    class FakeSocket:
+        def __init__(self) -> None:
+            self._handlers = {}
+            self.closed = threading.Event()
+
+        def on(self, event_name, cb) -> None:
+            self._handlers.setdefault(event_name, []).append(cb)
+
+        def send_media(self, message: bytes) -> None:
+            del message
+
+        def send_keep_alive(self, message=None) -> None:
+            del message
+
+        def send_close_stream(self, message=None) -> None:
+            del message
+            self.closed.set()
+
+        def start_listening(self) -> None:
+            for cb in self._handlers.get(EventType.OPEN, []):
+                cb(None)
+            for cb in self._handlers.get(EventType.MESSAGE, []):
+                cb(_dg_final("Hello webinar!"))
+            self.closed.wait(timeout=2.0)
+            for cb in self._handlers.get(EventType.CLOSE, []):
+                cb(None)
+
+    class FakeConnector:
+        @contextmanager
+        def connect(self, **options):
+            del options
+            yield FakeSocket()
+
+    class FakeTranslator:
+        def translate(self, english_text: str, *, context=()) -> str:
+            del english_text, context
+            return "سلام وبینار!"
+
+        def close(self) -> None:
+            pass
+
+    sd_fake = FakeSoundDevice()
+    transport = FakeOBSTransport()
+    cfg = CaptionerConfig(
+        device="1",
+        translate=True,
+        translate_mode="separate",
+        translate_obs_source="Live Captions FA",
+        browser_port=0,
+    )
+    controller = LiveSessionController(
+        cfg,
+        sd_module=sd_fake,
+        obs_transport_factory=lambda h, p, pwd: transport,
+        deepgram_connector_factory=lambda key: FakeConnector(),
+        translator_factory=lambda key, c: FakeTranslator(),
+    )
+
+    controller.start()
+    try:
+        deadline = time.monotonic() + 2.0
+        snap = controller.get_snapshot()
+        while (not snap.english_text or not snap.persian_text) and time.monotonic() < deadline:
+            time.sleep(0.02)
+            snap = controller.tick()
+
+        assert snap.running is True
+        assert snap.english_text == "Hello webinar!"
+        assert snap.persian_text == "سلام وبینار!"
+        assert snap.translate_mode == "separate"
+
+        controller.clear_captions()
+        snap_cleared = controller.get_snapshot()
+        assert snap_cleared.english_text == ""
+        assert snap_cleared.persian_text == ""
+    finally:
+        controller.stop()
+
+    assert ("Live Captions", "") in transport.sent
+    assert ("Live Captions FA", "") in transport.sent
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="Requires X11 DISPLAY (run with xvfb-run)")
+def test_tk_app_mounts_toggles_and_closes_cleanly(monkeypatch) -> None:
+    import tkinter as tk
+
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg_test")
+    monkeypatch.setenv("OBS_WEBSOCKET_PASSWORD", "obs_test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or_test")
+
+    root = tk.Tk()
+    app = CaptionerApp(
+        root,
+        initial_config=CaptionerConfig(device="1", browser_port=0),
+        sd_module=FakeSoundDevice(),
+        obs_transport_factory=lambda h, p, pwd: FakeOBSTransport(),
+    )
+    root.update_idletasks()
+    try:
+        assert "[1] Webinar Mix" in app.var_device.get()
+        assert str(app.combo_model.cget("state")) == "disabled"
+
+        app.var_translate.set(True)
+        app._update_controls_state()
+        assert str(app.combo_model.cget("state")) == "normal"
+        assert app.var_translate_model.get() == "google/gemini-2.5-flash-lite"
+        assert app._fa_font in ("Vazirmatn", "Noto Sans Arabic", "Noto Naskh Arabic", "DejaVu Sans", "TkDefaultFont")
+    finally:
+        app.on_close()

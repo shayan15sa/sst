@@ -1,0 +1,17 @@
+# Virtual environments and Python artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+api
+*.key
+*.pem
