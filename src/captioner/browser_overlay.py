@@ -14,6 +14,7 @@ from captioner.config import (
     DEFAULT_SUBTITLE_FA_SOLO_COLOR,
     OVERLAY_COLOR_PRESETS,
     OverlayColors,
+    OverlayLayout,
     is_transparent_color,
 )
 
@@ -22,29 +23,49 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BROWSER_HOST = "127.0.0.1"
 DEFAULT_BROWSER_PORT = 8765
-ENGLISH_OVERLAY_STYLES: tuple[str, ...] = ("combined", "broadcast", "word-reveal", "utterance")
+ENGLISH_OVERLAY_STYLES: tuple[str, ...] = ("combined", "broadcast", "word-reveal", "utterance", "split-guess")
 DEFAULT_ENGLISH_STYLE = "combined"
 DEFAULT_ENGLISH_MAX_LINES = 2
 
 
-def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
+def _stage_justify_for_box_align(box_align: str) -> str:
+    if box_align == "left":
+        return "flex-start"
+    if box_align == "right":
+        return "flex-end"
+    return "center"
+
+
+def _build_overlay_html(
+    mode: str,
+    colors: OverlayColors | None = None,
+    layout: OverlayLayout | None = None,
+) -> str:
     """Return self-contained HTML/CSS/JS live subtitle overlay ('both', 'fa', or 'en')."""
     show_en = mode in ("both", "en")
     show_fa = mode in ("both", "fa")
     palette = colors if colors is not None else OverlayColors()
+    lay = layout if layout is not None else OverlayLayout()
 
     card_shadow = "none" if is_transparent_color(palette.card_bg) else "0 8px 28px rgba(0, 0, 0, 0.45)"
     text_shadow = "none" if is_transparent_color(palette.shadow_color) else f"0 2px 6px {palette.shadow_color}"
     fa_default_color = DEFAULT_SUBTITLE_FA_DUAL_COLOR if show_en else DEFAULT_SUBTITLE_FA_SOLO_COLOR
     fa_color_line = f"\n    --fa-color: {palette.fa_color};" if palette.fa_color else ""
 
+    stage_justify = _stage_justify_for_box_align(lay.box_align)
+    card_width = "92vw" if lay.box_align == "wide" else "auto"
+    en_css_dir = "ltr" if lay.en_dir == "auto" else lay.en_dir
+    en_css_bidi = "plaintext" if lay.en_dir == "auto" else "isolate"
+    fa_css_dir = "rtl" if lay.fa_dir == "auto" else lay.fa_dir
+    fa_css_bidi = "plaintext" if lay.fa_dir == "auto" else "isolate"
+
     en_block = (
-        '<div id="en-box" class="en-viewport" dir="ltr"><div id="en-track" class="en-track"></div></div>'
+        f'<div id="en-box" class="en-viewport" dir="{lay.en_dir}"><div id="en-track" class="en-track"></div></div>'
         if show_en
         else ""
     )
     fa_block = (
-        '<div id="fa-box" class="fa-stream" dir="rtl" lang="fa"></div>'
+        f'<div id="fa-box" class="fa-stream" dir="{lay.fa_dir}" lang="fa"></div>'
         if show_fa
         else ""
     )
@@ -66,6 +87,16 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
     --en-active-color: {palette.en_active_color};
     --fa-default-color: {fa_default_color};{fa_color_line}
     --text-shadow: {text_shadow};
+    --stage-justify: {stage_justify};
+    --card-width: {card_width};
+    --en-align: {lay.en_align};
+    --en-dir: {en_css_dir};
+    --en-bidi: {en_css_bidi};
+    --en-font-size: {lay.en_font_size}px;
+    --en-guess-font-size: {lay.en_guess_font_size}px;
+    --fa-align: {lay.fa_align};
+    --fa-dir: {fa_css_dir};
+    --fa-bidi: {fa_css_bidi};
   }}
   * {{
     box-sizing: border-box;
@@ -83,10 +114,11 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
     height: 100%;
     display: flex;
     align-items: flex-end;
-    justify-content: center;
+    justify-content: var(--stage-justify);
     padding: 20px 36px 28px 36px;
   }}
   .caption-card {{
+    width: var(--card-width);
     max-width: 92vw;
     min-width: 260px;
     padding: 14px 26px;
@@ -117,32 +149,49 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
   }}
   .en-track {{
     position: relative;
+    display: flex;
+    flex-direction: column;
     font-family: "Noto Sans", "Inter", "Segoe UI", Arial, sans-serif;
-    font-size: 28px;
+    font-size: var(--en-font-size);
     font-weight: 600;
     line-height: 1.38;
     color: var(--en-color);
-    text-align: center;
-    unicode-bidi: plaintext;
-    text-wrap: pretty;
+    text-align: var(--en-align);
+    text-align-last: auto;
+    direction: var(--en-dir);
+    unicode-bidi: var(--en-bidi);
+    text-wrap: wrap;
     will-change: transform, opacity;
+  }}
+  .en-line {{
+    width: 100%;
+    text-align: var(--en-align);
+    text-align-last: auto;
+    direction: var(--en-dir);
+    unicode-bidi: var(--en-bidi);
+    text-wrap: wrap;
+    will-change: transform, opacity;
+  }}
+  .en-line-guess {{
+    font-size: var(--en-guess-font-size);
+    margin-top: 2px;
+  }}
+  .en-line:empty {{
+    display: none;
   }}
   .en-word {{
     display: inline-block;
-    margin-right: 0.27em;
     color: var(--en-color);
     opacity: 1;
     text-shadow: var(--text-shadow);
     transition: color 360ms ease, opacity 160ms ease;
     will-change: opacity, transform;
   }}
-  .en-word:last-child {{
-    margin-right: 0;
-  }}
   .en-provisional {{
     opacity: 0.70;
     color: var(--en-interim-color);
-    font-weight: 500;
+    font-size: var(--en-guess-font-size);
+    font-weight: 600;
   }}
   .en-word-active {{
     color: var(--en-active-color);
@@ -180,9 +229,10 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
     font-weight: 600;
     line-height: 1.5;
     color: var(--fa-color, var(--fa-default-color));
-    text-align: center;
-    direction: rtl;
-    unicode-bidi: plaintext;
+    text-align: var(--fa-align);
+    text-align-last: auto;
+    direction: var(--fa-dir);
+    unicode-bidi: var(--fa-bidi);
     white-space: pre-wrap;
     word-break: break-word;
     text-shadow: var(--text-shadow);
@@ -203,7 +253,7 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
   </div>
   <script>
     const MODE = "{mode}";
-    const VALID_STYLES = new Set(["combined", "broadcast", "word-reveal", "utterance"]);
+    const VALID_STYLES = new Set(["combined", "broadcast", "word-reveal", "utterance", "split-guess"]);
     const params = new URLSearchParams(window.location.search);
     const STYLE_OVERRIDE = VALID_STYLES.has(params.get("style")) ? params.get("style") : null;
     const rawLines = parseInt(params.get("lines") || "0", 10);
@@ -302,30 +352,148 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
 
     applyColors(null);
 
+    const VALID_ALIGNS = new Set(["left", "center", "right", "justify"]);
+    const VALID_DIRS = new Set(["ltr", "rtl", "auto"]);
+    const VALID_BOX_ALIGNS = new Set(["center", "left", "right", "wide"]);
+
+    function pickOption(val, validSet) {{
+      if (typeof val !== "string") return null;
+      const lower = val.trim().toLowerCase();
+      return validSet.has(lower) ? lower : null;
+    }}
+
+    function pickFontSize(val) {{
+      if (val === null || val === undefined || val === "") return null;
+      const n = parseInt(String(val), 10);
+      return (!Number.isNaN(n) && n >= 12 && n <= 96) ? n : null;
+    }}
+
+    const sharedAlignOverride = pickOption(params.get("align"), VALID_ALIGNS);
+    const sharedDirOverride = pickOption(params.get("dir"), VALID_DIRS);
+    const LAYOUT_OVERRIDES = {{
+      en_align: pickOption(params.get("en_align"), VALID_ALIGNS) || sharedAlignOverride,
+      en_dir: pickOption(params.get("en_dir"), VALID_DIRS) || sharedDirOverride,
+      fa_align: pickOption(params.get("fa_align"), VALID_ALIGNS) || sharedAlignOverride,
+      fa_dir: pickOption(params.get("fa_dir"), VALID_DIRS) || sharedDirOverride,
+      box_align: pickOption(params.get("box_align"), VALID_BOX_ALIGNS),
+      en_font_size: pickFontSize(params.get("en_font_size") || params.get("font_size")),
+      en_guess_font_size: pickFontSize(params.get("en_guess_font_size") || params.get("guess_font_size")),
+    }};
+
     const card = document.getElementById("card");
     const enBox = document.getElementById("en-box");
     const enTrack = document.getElementById("en-track");
     const faBox = document.getElementById("fa-box");
+    let lastAppliedEnFontSize = null;
+
+    function applyLayout(serverLayout) {{
+      const rootStyle = document.documentElement.style;
+      const src = (serverLayout && typeof serverLayout === "object") ? serverLayout : {{}};
+
+      const enAlign = LAYOUT_OVERRIDES.en_align || pickOption(src.en_align, VALID_ALIGNS);
+      if (enAlign) rootStyle.setProperty("--en-align", enAlign);
+
+      const enDir = LAYOUT_OVERRIDES.en_dir || pickOption(src.en_dir, VALID_DIRS);
+      if (enDir) {{
+        rootStyle.setProperty("--en-dir", enDir === "auto" ? "ltr" : enDir);
+        rootStyle.setProperty("--en-bidi", enDir === "auto" ? "plaintext" : "isolate");
+        if (enBox) enBox.setAttribute("dir", enDir);
+      }}
+
+      const faAlign = LAYOUT_OVERRIDES.fa_align || pickOption(src.fa_align, VALID_ALIGNS);
+      if (faAlign) rootStyle.setProperty("--fa-align", faAlign);
+
+      const faDir = LAYOUT_OVERRIDES.fa_dir || pickOption(src.fa_dir, VALID_DIRS);
+      if (faDir) {{
+        rootStyle.setProperty("--fa-dir", faDir === "auto" ? "rtl" : faDir);
+        rootStyle.setProperty("--fa-bidi", faDir === "auto" ? "plaintext" : "isolate");
+        if (faBox) faBox.setAttribute("dir", faDir);
+      }}
+
+      const boxAlign = LAYOUT_OVERRIDES.box_align || pickOption(src.box_align, VALID_BOX_ALIGNS);
+      if (boxAlign) {{
+        const justify = boxAlign === "left" ? "flex-start" : (boxAlign === "right" ? "flex-end" : "center");
+        rootStyle.setProperty("--stage-justify", justify);
+        rootStyle.setProperty("--card-width", boxAlign === "wide" ? "92vw" : "auto");
+      }}
+
+      const enFontSize = LAYOUT_OVERRIDES.en_font_size || pickFontSize(src.en_font_size);
+      if (enFontSize) {{
+        rootStyle.setProperty("--en-font-size", enFontSize + "px");
+        if (lastAppliedEnFontSize !== null && lastAppliedEnFontSize !== enFontSize) {{
+          enLockedLines = [];
+          enLastLockedWordId = enDropBeforeId;
+        }}
+        lastAppliedEnFontSize = enFontSize;
+      }}
+
+      const enGuessFontSize = LAYOUT_OVERRIDES.en_guess_font_size || pickFontSize(src.en_guess_font_size);
+      if (enGuessFontSize) {{
+        rootStyle.setProperty("--en-guess-font-size", enGuessFontSize + "px");
+      }}
+    }}
+
+    applyLayout(null);
     const ANIM = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease";
     const EN_ROLL_ANIM = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
 
     let seenCommittedIds = new Set();
     let prevProvisionalCount = 0;
+    let enLockedLines = [];
+    let enNextLineId = 1;
+    let enDropBeforeId = 0;
+    let enLastLockedWordId = 0;
     let lastUtteranceKey = null;
     let lastEnStyle = null;
+    let lastRenderedState = null;
     let lastHeartbeatAt = Date.now();
     let activeEs = null;
     let reconnectTimer = null;
 
     function normalizeWordEntries(rawWords, fallbackText) {{
       if (Array.isArray(rawWords) && rawWords.length > 0) {{
-        return rawWords.slice(-60);
+        return rawWords;
       }}
       if (fallbackText && (!rawWords || rawWords.length === 0)) {{
         const tokens = fallbackText.trim().split(/\\s+/).filter(Boolean);
         return tokens.map((t, i) => ({{ id: i + 1, text: t }}));
       }}
       return [];
+    }}
+
+    function measureRenderedLines(containerEl) {{
+      const lines = [];
+      for (const child of containerEl.children) {{
+        const top = child.offsetTop;
+        const last = lines[lines.length - 1];
+        if (last && Math.abs(top - last.top) <= 4) {{
+          last.els.push(child);
+        }} else {{
+          lines.push({{ top, els: [child] }});
+        }}
+      }}
+      return lines;
+    }}
+
+    function fillLineWithSpans(lineEl, spans) {{
+      if (spans.length === 0) {{
+        lineEl.replaceChildren();
+        return;
+      }}
+      const spaced = [];
+      for (let i = 0; i < spans.length; i += 1) {{
+        if (i > 0) spaced.push(document.createTextNode(" "));
+        spaced.push(spans[i]);
+      }}
+      lineEl.replaceChildren(...spaced);
+    }}
+
+    function resetEnglishLineState() {{
+      seenCommittedIds.clear();
+      prevProvisionalCount = 0;
+      enLockedLines = [];
+      enDropBeforeId = 0;
+      enLastLockedWordId = 0;
     }}
 
     function renderEnglishWords(state) {{
@@ -350,8 +518,7 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
         enTrack.style.transition = "none";
         enTrack.style.transform = "translateY(0px)";
         enBox.classList.add("empty");
-        seenCommittedIds.clear();
-        prevProvisionalCount = 0;
+        resetEnglishLineState();
         lastUtteranceKey = null;
         lastEnStyle = style;
         return false;
@@ -360,54 +527,47 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
       enBox.classList.remove("empty");
       const styleChanged = lastEnStyle !== null && lastEnStyle !== style;
       const utteranceReset = style === "utterance" && lastUtteranceKey !== null && lastUtteranceKey !== uttKey;
-      if (styleChanged || utteranceReset) {{
-        seenCommittedIds.clear();
-        prevProvisionalCount = 0;
+      const maxCommittedId = committed.length > 0 ? Number(committed[committed.length - 1].id || 0) : 0;
+      if (styleChanged || utteranceReset || (maxCommittedId > 0 && maxCommittedId < enLastLockedWordId)) {{
+        resetEnglishLineState();
       }}
       lastEnStyle = style;
       lastUtteranceKey = uttKey;
 
-      // Snapshot first visible committed word for smooth FLIP line-rolling without top-trim jumps.
-      let anchorId = null;
-      let anchorVisualTop = 0;
-      if (!styleChanged && !utteranceReset) {{
-        const committedIdSet = new Set(committed.map((w) => String(w.id)));
-        const boxTop = enBox.getBoundingClientRect().top;
-        for (const child of enTrack.children) {{
-          const wid = child.dataset.wid;
-          if (wid && committedIdSet.has(wid)) {{
-            const rect = child.getBoundingClientRect();
-            if (rect.bottom > boxTop + 2) {{
-              anchorId = wid;
-              anchorVisualTop = rect.top - boxTop;
-              break;
+      // Snapshot existing line elements, word spans, and visual positions for smooth FLIP upward glide.
+      const prevLineEls = new Map();
+      const prevLineTops = new Map();
+      const prevWordTops = new Map();
+      const existingByWid = new Map();
+      for (const lineEl of enTrack.children) {{
+        const lid = lineEl.dataset.lineId;
+        if (lid) {{
+          prevLineEls.set(lid, lineEl);
+          if (!styleChanged && !utteranceReset) {{
+            prevLineTops.set(lid, lineEl.getBoundingClientRect().top);
+          }}
+        }}
+        for (const span of lineEl.children) {{
+          const wid = span.dataset.wid;
+          if (wid) {{
+            existingByWid.set(wid, span);
+            if (!styleChanged && !utteranceReset) {{
+              prevWordTops.set(wid, span.getBoundingClientRect().top);
             }}
           }}
         }}
       }}
 
-      const existingByWid = new Map();
-      for (const child of enTrack.children) {{
-        if (child.dataset.wid) {{
-          existingByWid.set(child.dataset.wid, child);
-        }}
-      }}
-
-      const nextNodes = [];
-      const nextSeenIds = new Set();
-      let anchorEl = null;
-
-      for (const item of committed) {{
+      function getOrCreateCommittedSpan(item) {{
         const wid = String(item.id);
-        nextSeenIds.add(wid);
         const isNew = !seenCommittedIds.has(wid);
         let span = existingByWid.get(wid);
         if (!span) {{
           span = document.createElement("span");
           span.dataset.wid = wid;
+          existingByWid.set(wid, span);
         }}
         span.textContent = item.text || "";
-
         if (isNew) {{
           if (style === "word-reveal") {{
             span.className = "en-word en-committed en-word-enter en-word-active";
@@ -419,39 +579,140 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
             span.className = "en-word en-committed";
           }}
         }} else {{
-          // Preserving existing element cleanly transitions provisional -> committed.
           span.className = "en-word en-committed";
         }}
-
-        if (anchorId !== null && wid === anchorId) {{
-          anchorEl = span;
-        }}
-        nextNodes.push(span);
+        return span;
       }}
 
-      provisional.forEach((word, idx) => {{
+      // Build the active bottom line from committed words newer than the last locked line + provisional tail.
+      let tailCommitted = committed.filter((item) => Number(item.id || 0) > enLastLockedWordId);
+      if (tailCommitted.length === 0 && enLockedLines.length === 0 && committed.length > 0 && provisional.length === 0) {{
+        enDropBeforeId = 0;
+        enLastLockedWordId = 0;
+        tailCommitted = committed;
+      }}
+
+      const isSplitGuess = style === "split-guess";
+
+      let tailCommittedSpans = tailCommitted.map(getOrCreateCommittedSpan);
+      const provisionalSpans = provisional.map((word, idx) => {{
         const span = document.createElement("span");
         span.textContent = word;
         const isFreshTail = idx >= prevProvisionalCount;
-        if (isFreshTail && (style === "word-reveal" || style === "combined")) {{
+        if (isFreshTail && (style === "word-reveal" || style === "combined" || isSplitGuess)) {{
           span.className = "en-word en-provisional en-word-soft";
         }} else {{
           span.className = "en-word en-provisional";
         }}
-        nextNodes.push(span);
+        return span;
       }});
 
+      const activeLineEl = document.createElement("div");
+      activeLineEl.className = "en-line en-line-active";
+      fillLineWithSpans(
+        activeLineEl,
+        isSplitGuess ? tailCommittedSpans : [...tailCommittedSpans, ...provisionalSpans]
+      );
+
+      let guessLineEl = null;
+      if (isSplitGuess && provisionalSpans.length > 0) {{
+        guessLineEl = document.createElement("div");
+        guessLineEl.className = "en-line en-line-guess";
+        fillLineWithSpans(guessLineEl, provisionalSpans);
+      }}
+
+      function mountAllLines() {{
+        const lineNodes = [];
+        for (const locked of enLockedLines) {{
+          let lineEl = prevLineEls.get(locked.id);
+          if (!lineEl) {{
+            lineEl = document.createElement("div");
+            lineEl.className = "en-line en-line-locked";
+            lineEl.dataset.lineId = locked.id;
+            prevLineEls.set(locked.id, lineEl);
+          }} else {{
+            lineEl.className = "en-line en-line-locked";
+          }}
+          fillLineWithSpans(lineEl, locked.words.map(getOrCreateCommittedSpan));
+          lineNodes.push(lineEl);
+        }}
+        const hasActiveContent = isSplitGuess
+          ? (tailCommittedSpans.length > 0)
+          : (tailCommittedSpans.length > 0 || provisionalSpans.length > 0);
+        if (hasActiveContent) {{
+          lineNodes.push(activeLineEl);
+        }}
+        if (guessLineEl !== null) {{
+          lineNodes.push(guessLineEl);
+        }}
+        enTrack.replaceChildren(...lineNodes);
+        return lineNodes;
+      }}
+
+      mountAllLines();
+
+      // Lock completed rendered rows from activeLineEl one full rendered line at a time.
+      // Once locked, a line's exact word combination is frozen so rotating old line k -> new line k-1 never reflows.
+      let activeRows = measureRenderedLines(activeLineEl);
+      let lockGuard = 0;
+      while (activeRows.length > 1 && lockGuard < 32) {{
+        lockGuard += 1;
+        const topRowEls = activeRows[0].els;
+        const allCommitted = topRowEls.length > 0 && topRowEls.every((el) => Boolean(el.dataset && el.dataset.wid));
+        if (!allCommitted) {{
+          break;
+        }}
+        const lockedWords = topRowEls.map((el) => ({{
+          id: Number(el.dataset.wid),
+          text: el.textContent || "",
+        }}));
+        const maxLockedId = lockedWords[lockedWords.length - 1].id;
+        enLockedLines.push({{
+          id: String(enNextLineId++),
+          words: lockedWords,
+        }});
+        enLastLockedWordId = Math.max(enLastLockedWordId, maxLockedId);
+        tailCommitted = tailCommitted.filter((item) => Number(item.id || 0) > enLastLockedWordId);
+        tailCommittedSpans = tailCommittedSpans.filter((span) => Number(span.dataset.wid) > enLastLockedWordId);
+        fillLineWithSpans(
+          activeLineEl,
+          isSplitGuess ? tailCommittedSpans : [...tailCommittedSpans, ...provisionalSpans]
+        );
+        mountAllLines();
+        activeRows = measureRenderedLines(activeLineEl);
+      }}
+
+      // Cap total visible lines dynamically to maxLines by dropping oldest full locked lines from the top.
+      const hasActive = isSplitGuess
+        ? (tailCommittedSpans.length > 0)
+        : (tailCommittedSpans.length > 0 || provisionalSpans.length > 0);
+      const activeRowCount = hasActive ? Math.max(1, activeRows.length) : 0;
+      const guessRowCount = guessLineEl !== null ? Math.max(1, measureRenderedLines(guessLineEl).length) : 0;
+      while (enLockedLines.length + activeRowCount + guessRowCount > maxLines && enLockedLines.length > 0) {{
+        const dropped = enLockedLines.shift();
+        if (dropped && dropped.words.length > 0) {{
+          enDropBeforeId = Math.max(enDropBeforeId, dropped.words[dropped.words.length - 1].id);
+        }}
+      }}
+
+      const renderedLineEls = mountAllLines();
+
+      const nextSeenIds = new Set();
+      for (const locked of enLockedLines) {{
+        for (const w of locked.words) nextSeenIds.add(String(w.id));
+      }}
+      for (const span of tailCommittedSpans) {{
+        if (span.dataset.wid) nextSeenIds.add(span.dataset.wid);
+      }}
       seenCommittedIds = nextSeenIds;
       prevProvisionalCount = provisional.length;
 
-      enTrack.replaceChildren(...nextNodes);
-
       const lh = parseFloat(getComputedStyle(enTrack).lineHeight) || 38.64;
-      if (style === "utterance" && !LINES_OVERRIDE) {{
-        enBox.style.maxHeight = Math.ceil(lh * Math.max(maxLines, 3)) + "px";
-      }} else {{
-        enBox.style.maxHeight = Math.ceil(lh * maxLines) + "px";
-      }}
+      const guessLh = guessLineEl !== null ? (parseFloat(getComputedStyle(guessLineEl).lineHeight) || lh) : lh;
+      const effectiveMaxH = (guessLineEl !== null && guessRowCount > 0)
+        ? Math.ceil(lh * Math.max(0, maxLines - guessRowCount) + guessLh * Math.min(maxLines, guessRowCount) + 4)
+        : Math.ceil(Math.max(lh, guessLh) * maxLines);
+      enBox.style.maxHeight = Math.max(Math.ceil(guessLh), effectiveMaxH) + "px";
 
       if (utteranceReset) {{
         enTrack.classList.remove("en-utterance-enter");
@@ -460,21 +721,34 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
       }}
 
       const overflow = Math.max(0, enTrack.scrollHeight - enBox.clientHeight);
-      const targetY = -overflow;
-      let startY = targetY;
-      if (anchorEl !== null) {{
-        startY = anchorVisualTop - anchorEl.offsetTop;
-      }}
+      enTrack.style.transition = "none";
+      enTrack.style.transform = `translateY(${{-overflow}}px)`;
 
-      if (Math.abs(startY - targetY) > 0.5) {{
-        enTrack.style.transition = "none";
-        enTrack.style.transform = `translateY(${{startY}}px)`;
-        void enTrack.offsetHeight;
-        enTrack.style.transition = EN_ROLL_ANIM;
-        enTrack.style.transform = `translateY(${{targetY}}px)`;
-      }} else {{
-        enTrack.style.transition = "none";
-        enTrack.style.transform = `translateY(${{targetY}}px)`;
+      // Smooth FLIP upward slide per line so the eye tracks old line k gliding cleanly into new line k-1.
+      if (!styleChanged && !utteranceReset) {{
+        for (const lineEl of renderedLineEls) {{
+          const lid = lineEl.dataset.lineId;
+          let oldTop = (lid && prevLineTops.has(lid)) ? prevLineTops.get(lid) : null;
+          if (oldTop === null) {{
+            for (const span of lineEl.children) {{
+              if (span.dataset.wid && prevWordTops.has(span.dataset.wid)) {{
+                oldTop = prevWordTops.get(span.dataset.wid);
+                break;
+              }}
+            }}
+          }}
+          if (oldTop !== null) {{
+            const newTop = lineEl.getBoundingClientRect().top;
+            const dy = oldTop - newTop;
+            if (Math.abs(dy) > 0.5) {{
+              lineEl.style.transition = "none";
+              lineEl.style.transform = `translateY(${{dy}}px)`;
+              void lineEl.offsetHeight;
+              lineEl.style.transition = EN_ROLL_ANIM;
+              lineEl.style.transform = "translateY(0)";
+            }}
+          }}
+        }}
       }}
 
       return true;
@@ -549,8 +823,12 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
 
     function render(state) {{
       if (!state) return;
+      lastRenderedState = state;
       if (state.colors) {{
         applyColors(state.colors);
+      }}
+      if (state.layout) {{
+        applyLayout(state.layout);
       }}
       const hasEn = renderEnglishWords(state);
       const fa = state.persian || "";
@@ -592,7 +870,21 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
       lastHeartbeatAt = Date.now();
       es.onopen = () => {{
         lastHeartbeatAt = Date.now();
-        syncState();
+        if (typeof ResizeObserver !== "undefined" && enBox) {{
+      let lastObservedWidth = enBox.clientWidth;
+      new ResizeObserver(() => {{
+        const w = enBox.clientWidth;
+        if (Math.abs(w - lastObservedWidth) > 2) {{
+          lastObservedWidth = w;
+          // Re-lock visible words cleanly for the new viewport width without bringing back dropped history.
+          enLockedLines = [];
+          enLastLockedWordId = enDropBeforeId;
+          if (lastRenderedState) render(lastRenderedState);
+        }}
+      }}).observe(enBox);
+    }}
+
+    syncState();
       }};
       es.addEventListener("ping", () => {{
         lastHeartbeatAt = Date.now();
@@ -617,7 +909,21 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
     // Recover automatically if the overlay tab/view becomes visible again or an SSE TCP socket stalls.
     document.addEventListener("visibilitychange", () => {{
       if (!document.hidden) {{
-        syncState();
+        if (typeof ResizeObserver !== "undefined" && enBox) {{
+      let lastObservedWidth = enBox.clientWidth;
+      new ResizeObserver(() => {{
+        const w = enBox.clientWidth;
+        if (Math.abs(w - lastObservedWidth) > 2) {{
+          lastObservedWidth = w;
+          // Re-lock visible words cleanly for the new viewport width without bringing back dropped history.
+          enLockedLines = [];
+          enLastLockedWordId = enDropBeforeId;
+          if (lastRenderedState) render(lastRenderedState);
+        }}
+      }}).observe(enBox);
+    }}
+
+    syncState();
         if (!activeEs || activeEs.readyState === EventSource.CLOSED) {{
           connect();
         }}
@@ -630,6 +936,20 @@ def _build_overlay_html(mode: str, colors: OverlayColors | None = None) -> str:
         connect();
       }}
     }}, 5000);
+
+    if (typeof ResizeObserver !== "undefined" && enBox) {{
+      let lastObservedWidth = enBox.clientWidth;
+      new ResizeObserver(() => {{
+        const w = enBox.clientWidth;
+        if (Math.abs(w - lastObservedWidth) > 2) {{
+          lastObservedWidth = w;
+          // Re-lock visible words cleanly for the new viewport width without bringing back dropped history.
+          enLockedLines = [];
+          enLastLockedWordId = enDropBeforeId;
+          if (lastRenderedState) render(lastRenderedState);
+        }}
+      }}).observe(enBox);
+    }}
 
     syncState();
     connect();
@@ -653,6 +973,7 @@ class BrowserOverlayServer:
         port: int = DEFAULT_BROWSER_PORT,
         *,
         colors: OverlayColors | None = None,
+        layout: OverlayLayout | None = None,
     ) -> None:
         self.host = host
         self._requested_port = port
@@ -667,6 +988,7 @@ class BrowserOverlayServer:
         self._english_style: str = DEFAULT_ENGLISH_STYLE
         self._english_max_lines: int = DEFAULT_ENGLISH_MAX_LINES
         self._colors: OverlayColors = colors if colors is not None else OverlayColors()
+        self._layout: OverlayLayout = layout if layout is not None else OverlayLayout()
         self._persian = ""
         self._persian_segments: tuple[dict[str, Any], ...] = ()
         self._translate_flow = "stream"
@@ -695,6 +1017,11 @@ class BrowserOverlayServer:
         with self._lock:
             return self._colors
 
+    @property
+    def layout(self) -> OverlayLayout:
+        with self._lock:
+            return self._layout
+
     def _snapshot_dict_locked(self) -> dict[str, Any]:
         return {
             "english": self._english,
@@ -705,6 +1032,7 @@ class BrowserOverlayServer:
             "english_style": self._english_style,
             "english_max_lines": self._english_max_lines,
             "colors": self._colors.to_dict(),
+            "layout": self._layout.to_dict(),
             "persian": self._persian,
             "persian_segments": list(self._persian_segments),
             "translate_flow": self._translate_flow,
@@ -728,6 +1056,18 @@ class BrowserOverlayServer:
         for q in clients:
             q.put(payload)
 
+    def set_layout(self, layout: OverlayLayout) -> None:
+        """Update overlay text alignment/direction/box layout and push immediately via SSE."""
+        with self._lock:
+            if layout == self._layout:
+                return
+            self._layout = layout
+            self._revision += 1
+            payload = json.dumps(self._snapshot_dict_locked(), ensure_ascii=False)
+            clients = list(self._clients)
+        for q in clients:
+            q.put(payload)
+
     def publish(
         self,
         english: str,
@@ -743,6 +1083,7 @@ class BrowserOverlayServer:
         english_style: str = DEFAULT_ENGLISH_STYLE,
         english_max_lines: int = DEFAULT_ENGLISH_MAX_LINES,
         colors: OverlayColors | None = None,
+        layout: OverlayLayout | None = None,
     ) -> None:
         if persian_segments is None:
             seg_tuple: tuple[dict[str, Any], ...] = (
@@ -782,6 +1123,7 @@ class BrowserOverlayServer:
 
         with self._lock:
             next_colors = colors if colors is not None else self._colors
+            next_layout = layout if layout is not None else self._layout
             if (
                 english == self._english
                 and en_words_tuple == self._english_words
@@ -791,6 +1133,7 @@ class BrowserOverlayServer:
                 and style_norm == self._english_style
                 and lines_norm == self._english_max_lines
                 and next_colors == self._colors
+                and next_layout == self._layout
                 and persian == self._persian
                 and seg_tuple == self._persian_segments
                 and translate_flow == self._translate_flow
@@ -805,6 +1148,7 @@ class BrowserOverlayServer:
             self._english_style = style_norm
             self._english_max_lines = lines_norm
             self._colors = next_colors
+            self._layout = next_layout
             self._persian = persian
             self._persian_segments = seg_tuple
             self._translate_flow = translate_flow
@@ -852,21 +1196,21 @@ class BrowserOverlayServer:
                     self._send_bytes(
                         200,
                         "text/html; charset=utf-8",
-                        _build_overlay_html("both", colors=overlay.colors).encode("utf-8"),
+                        _build_overlay_html("both", colors=overlay.colors, layout=overlay.layout).encode("utf-8"),
                     )
                     return
                 if path == "/fa":
                     self._send_bytes(
                         200,
                         "text/html; charset=utf-8",
-                        _build_overlay_html("fa", colors=overlay.colors).encode("utf-8"),
+                        _build_overlay_html("fa", colors=overlay.colors, layout=overlay.layout).encode("utf-8"),
                     )
                     return
                 if path == "/en":
                     self._send_bytes(
                         200,
                         "text/html; charset=utf-8",
-                        _build_overlay_html("en", colors=overlay.colors).encode("utf-8"),
+                        _build_overlay_html("en", colors=overlay.colors, layout=overlay.layout).encode("utf-8"),
                     )
                     return
                 if path == "/state":

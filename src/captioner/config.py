@@ -37,6 +37,18 @@ DEFAULT_SUBTITLE_EN_ACTIVE_COLOR = "#93c5fd"
 DEFAULT_SUBTITLE_FA_DUAL_COLOR = "#ffe48f"
 DEFAULT_SUBTITLE_FA_SOLO_COLOR = "#ffffff"
 DEFAULT_SUBTITLE_SHADOW_COLOR = "rgba(0, 0, 0, 0.85)"
+SUBTITLE_TEXT_ALIGNS: tuple[str, ...] = ("left", "center", "right", "justify")
+SUBTITLE_TEXT_DIRS: tuple[str, ...] = ("ltr", "rtl", "auto")
+SUBTITLE_BOX_ALIGNS: tuple[str, ...] = ("center", "left", "right", "wide")
+DEFAULT_SUBTITLE_EN_ALIGN = "center"
+DEFAULT_SUBTITLE_EN_DIR = "ltr"
+DEFAULT_SUBTITLE_FA_ALIGN = "center"
+DEFAULT_SUBTITLE_FA_DIR = "rtl"
+DEFAULT_SUBTITLE_BOX_ALIGN = "center"
+DEFAULT_SUBTITLE_EN_FONT_SIZE = 28
+DEFAULT_SUBTITLE_EN_GUESS_FONT_SIZE = 28
+MIN_SUBTITLE_FONT_SIZE = 12
+MAX_SUBTITLE_FONT_SIZE = 96
 DEFAULT_LINE_WIDTH = 42
 DEFAULT_MAX_LINES = 2
 DEFAULT_HOLD_SECONDS = 3.0
@@ -554,6 +566,125 @@ def match_overlay_color_preset(colors: OverlayColors) -> str:
 
 
 @dataclass(frozen=True)
+class OverlayLayout:
+    """Validated text alignment, direction, box placement, and font sizes for the HTML subtitle overlay."""
+
+    en_align: str = DEFAULT_SUBTITLE_EN_ALIGN
+    en_dir: str = DEFAULT_SUBTITLE_EN_DIR
+    fa_align: str = DEFAULT_SUBTITLE_FA_ALIGN
+    fa_dir: str = DEFAULT_SUBTITLE_FA_DIR
+    box_align: str = DEFAULT_SUBTITLE_BOX_ALIGN
+    en_font_size: int = DEFAULT_SUBTITLE_EN_FONT_SIZE
+    en_guess_font_size: int = DEFAULT_SUBTITLE_EN_GUESS_FONT_SIZE
+
+    def __post_init__(self) -> None:
+        en_align = self.en_align.strip().lower()
+        if en_align not in SUBTITLE_TEXT_ALIGNS:
+            raise ConfigError(
+                f"Invalid English text alignment '{self.en_align}'; expected one of {', '.join(SUBTITLE_TEXT_ALIGNS)}."
+            )
+        en_dir = self.en_dir.strip().lower()
+        if en_dir not in SUBTITLE_TEXT_DIRS:
+            raise ConfigError(
+                f"Invalid English text direction '{self.en_dir}'; expected one of {', '.join(SUBTITLE_TEXT_DIRS)}."
+            )
+        fa_align = self.fa_align.strip().lower()
+        if fa_align not in SUBTITLE_TEXT_ALIGNS:
+            raise ConfigError(
+                f"Invalid Persian text alignment '{self.fa_align}'; expected one of {', '.join(SUBTITLE_TEXT_ALIGNS)}."
+            )
+        fa_dir = self.fa_dir.strip().lower()
+        if fa_dir not in SUBTITLE_TEXT_DIRS:
+            raise ConfigError(
+                f"Invalid Persian text direction '{self.fa_dir}'; expected one of {', '.join(SUBTITLE_TEXT_DIRS)}."
+            )
+        box_align = self.box_align.strip().lower()
+        if box_align not in SUBTITLE_BOX_ALIGNS:
+            raise ConfigError(
+                f"Invalid subtitle box alignment '{self.box_align}'; expected one of {', '.join(SUBTITLE_BOX_ALIGNS)}."
+            )
+        try:
+            en_fs = int(self.en_font_size)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"Invalid English font size '{self.en_font_size}'; expected integer.") from exc
+        if not (MIN_SUBTITLE_FONT_SIZE <= en_fs <= MAX_SUBTITLE_FONT_SIZE):
+            raise ConfigError(
+                f"English font size must be between {MIN_SUBTITLE_FONT_SIZE} and {MAX_SUBTITLE_FONT_SIZE} px (got {en_fs})."
+            )
+        try:
+            guess_fs = int(self.en_guess_font_size)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"Invalid guess font size '{self.en_guess_font_size}'; expected integer.") from exc
+        if not (MIN_SUBTITLE_FONT_SIZE <= guess_fs <= MAX_SUBTITLE_FONT_SIZE):
+            raise ConfigError(
+                f"Guess font size must be between {MIN_SUBTITLE_FONT_SIZE} and {MAX_SUBTITLE_FONT_SIZE} px (got {guess_fs})."
+            )
+        object.__setattr__(self, "en_align", en_align)
+        object.__setattr__(self, "en_dir", en_dir)
+        object.__setattr__(self, "fa_align", fa_align)
+        object.__setattr__(self, "fa_dir", fa_dir)
+        object.__setattr__(self, "box_align", box_align)
+        object.__setattr__(self, "en_font_size", en_fs)
+        object.__setattr__(self, "en_guess_font_size", guess_fs)
+
+    def to_dict(self) -> dict[str, str | int]:
+        return {
+            "en_align": self.en_align,
+            "en_dir": self.en_dir,
+            "fa_align": self.fa_align,
+            "fa_dir": self.fa_dir,
+            "box_align": self.box_align,
+            "en_font_size": self.en_font_size,
+            "en_guess_font_size": self.en_guess_font_size,
+        }
+
+
+def resolve_overlay_layout(
+    *,
+    en_align: str | None = None,
+    en_dir: str | None = None,
+    fa_align: str | None = None,
+    fa_dir: str | None = None,
+    box_align: str | None = None,
+    en_font_size: int | str | None = None,
+    en_guess_font_size: int | str | None = None,
+) -> OverlayLayout:
+    """Build OverlayLayout with defaults for any unset/empty fields."""
+    def _parse_fs(raw: int | str | None, default: int, label: str) -> int:
+        if raw is None:
+            return default
+        if isinstance(raw, str) and not raw.strip():
+            return default
+        try:
+            return int(str(raw).strip())
+        except ValueError as exc:
+            raise ConfigError(f"Invalid {label} '{raw}'; expected integer px.") from exc
+
+    return OverlayLayout(
+        en_align=en_align.strip() if (en_align and en_align.strip()) else DEFAULT_SUBTITLE_EN_ALIGN,
+        en_dir=en_dir.strip() if (en_dir and en_dir.strip()) else DEFAULT_SUBTITLE_EN_DIR,
+        fa_align=fa_align.strip() if (fa_align and fa_align.strip()) else DEFAULT_SUBTITLE_FA_ALIGN,
+        fa_dir=fa_dir.strip() if (fa_dir and fa_dir.strip()) else DEFAULT_SUBTITLE_FA_DIR,
+        box_align=box_align.strip() if (box_align and box_align.strip()) else DEFAULT_SUBTITLE_BOX_ALIGN,
+        en_font_size=_parse_fs(en_font_size, DEFAULT_SUBTITLE_EN_FONT_SIZE, "English font size"),
+        en_guess_font_size=_parse_fs(en_guess_font_size, DEFAULT_SUBTITLE_EN_GUESS_FONT_SIZE, "guess font size"),
+    )
+
+
+def load_overlay_layout_from_env() -> OverlayLayout:
+    """Resolve HTML subtitle layout from SUBTITLE_* environment variables."""
+    return resolve_overlay_layout(
+        en_align=os.environ.get("SUBTITLE_EN_ALIGN"),
+        en_dir=os.environ.get("SUBTITLE_EN_DIR"),
+        fa_align=os.environ.get("SUBTITLE_FA_ALIGN"),
+        fa_dir=os.environ.get("SUBTITLE_FA_DIR"),
+        box_align=os.environ.get("SUBTITLE_BOX_ALIGN"),
+        en_font_size=os.environ.get("SUBTITLE_EN_FONT_SIZE"),
+        en_guess_font_size=os.environ.get("SUBTITLE_EN_GUESS_FONT_SIZE"),
+    )
+
+
+@dataclass(frozen=True)
 class CaptionerConfig:
     """Validated runtime configuration for the captioner CLI."""
 
@@ -588,6 +719,7 @@ class CaptionerConfig:
     browser_en_style: str = DEFAULT_BROWSER_EN_STYLE
     browser_en_lines: int = DEFAULT_BROWSER_EN_LINES
     subtitle_colors: OverlayColors = OverlayColors()
+    subtitle_layout: OverlayLayout = OverlayLayout()
     proxy: str | None = None
     proxy_apis: tuple[str, ...] = DEFAULT_PROXY_APIS
     deepgram_proxy: str | None = None
